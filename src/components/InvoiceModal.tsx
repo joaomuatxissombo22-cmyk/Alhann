@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   CheckCircle2,
@@ -29,9 +29,16 @@ import {
   valorPorExtensoKz,
 } from '../lib/angolaUtils';
 
+import {
+  buildInvoicePortalDeepLink,
+  publishSharedInvoiceForDeepLink,
+} from '../lib/permanentRegistry';
+
 interface InvoiceModalProps {
   invoice: Invoice | null;
   company: Company;
+  clientPhone?: string;
+  isPublicPortalView?: boolean;
   onClose: () => void;
   onIncrementPrintCount: (invoice: Invoice) => Promise<void>;
 }
@@ -39,6 +46,8 @@ interface InvoiceModalProps {
 export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   invoice,
   company,
+  clientPhone,
+  isPublicPortalView = false,
   onClose,
   onIncrementPrintCount,
 }) => {
@@ -47,6 +56,12 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   const [previewZoom, setPreviewZoom] = useState<number>(100);
   const [showPrintGuides, setShowPrintGuides] = useState<boolean>(true);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (invoice && company && !isPublicPortalView) {
+      void publishSharedInvoiceForDeepLink(invoice, company);
+    }
+  }, [invoice, company, isPublicPortalView]);
 
   if (!invoice) return null;
 
@@ -74,28 +89,47 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     await onIncrementPrintCount(invoice);
   };
 
-  const handleShareWhatsApp = () => {
-    const text = [
-      `*${company.name.toUpperCase()}*`,
-      `NIF: ${company.nif}`,
-      `Documento: *${invoice.docType.toUpperCase()} ${invoice.docNumber}*`,
-      `Cliente: ${invoice.clientName} (NIF: ${invoice.clientNif || '999999999'})`,
-      `Data de Emissão: ${invoice.issueDate}`,
-      `Incidência Tributável: ${formatKz(fiscal.subtotal)}`,
-      fiscal.discountTotal > 0 ? `Desconto Comercial: - ${formatKz(fiscal.discountTotal)}` : null,
-      `IVA (${IVA_STANDARD_RATE_AO}%): + ${formatKz(fiscal.taxTotal)}`,
-      `Retenção na Fonte (${RETENCAO_FONTE_RATE_AO}%): - ${formatKz(fiscal.withholdingAmount)}`,
-      `*Total da Factura: ${formatKz(fiscal.totalAmount)}*`,
-      `*Valor Líquido a Pagar: ${formatKz(fiscal.netPayableAmount)}*`,
-      company.bankIban ? `IBAN (${company.bankName}): ${company.bankIban}` : null,
-      `Hash SHA-256: ${hash4}-${invoice.hashCode.slice(0, 12)}`,
-    ]
-      .filter(Boolean)
-      .join('\n');
+  const invoiceDeepLink = buildInvoicePortalDeepLink(invoice);
 
-    const url = `https://wa.me/?text=${encodeURIComponent(text)}`;
-    window.open(url, '_blank', 'noopener,noreferrer');
-    setShareFeedback('Documento preparado para envio via WhatsApp.');
+  const normalizeWhatsAppPhone = (raw?: string): string => {
+    const digits = String(raw || '').replace(/\D/g, '');
+    if (!digits) return '';
+    if (digits.length === 9 && digits.startsWith('9')) return `244${digits}`;
+    return digits.length >= 9 ? digits : '';
+  };
+
+  const whatsappMessage = [
+    `*${company.name.toUpperCase()}* (NIF: ${company.nif})`,
+    `Documento: *${invoice.docType.toUpperCase()} ${invoice.docNumber}*`,
+    `Cliente: ${invoice.clientName} (NIF: ${invoice.clientNif || '999999999'})`,
+    `Data de Emissão: ${invoice.issueDate} | Vencimento: ${invoice.dueDate}`,
+    `Incidência Tributável: ${formatKz(fiscal.subtotal)}`,
+    fiscal.discountTotal > 0 ? `Desconto Comercial: - ${formatKz(fiscal.discountTotal)}` : null,
+    `IVA (${IVA_STANDARD_RATE_AO}%): + ${formatKz(fiscal.taxTotal)}`,
+    `Retenção na Fonte (${RETENCAO_FONTE_RATE_AO}%): - ${formatKz(fiscal.withholdingAmount)}`,
+    `*Total da Factura: ${formatKz(fiscal.totalAmount)}*`,
+    `*Valor Líquido a Pagar: ${formatKz(fiscal.netPayableAmount)}*`,
+    company.bankIban ? `IBAN (${company.bankName}): ${company.bankIban}` : null,
+    `Hash SHA-256: ${hash4}-${invoice.hashCode.slice(0, 12)}`,
+    '',
+    `Visualizar Factura no Portal:`,
+    invoiceDeepLink,
+  ]
+    .filter((line): line is string => line !== null)
+    .join('\n');
+
+  const waTargetPhone = normalizeWhatsAppPhone(clientPhone);
+  const whatsappShareUrl = waTargetPhone
+    ? `https://wa.me/${waTargetPhone}?text=${encodeURIComponent(whatsappMessage)}`
+    : `https://wa.me/?text=${encodeURIComponent(whatsappMessage)}`;
+
+  const handlePrepareWhatsAppShare = () => {
+    void publishSharedInvoiceForDeepLink(invoice, company);
+    setShareFeedback(
+      `Link do portal e dados da factura ${invoice.docNumber} (${formatKz(
+        fiscal.totalAmount
+      )}) enviados para o WhatsApp.`
+    );
   };
 
   const handleShareEmail = () => {
@@ -114,6 +148,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       `- Valor Líquido a Pagar: ${formatKz(fiscal.netPayableAmount)} (${valorPorExtensoKz(fiscal.netPayableAmount)})`,
       company.bankIban ? `- Coordenadas Bancárias (${company.bankName}): ${company.bankIban}` : '',
       `- Controlo Criptográfico SHA-256: ${hash4} (${invoice.hashCode.slice(0, 16)})`,
+      `- Visualizar no Portal: ${invoiceDeepLink}`,
       '',
       'Com os melhores cumprimentos,',
       company.name,
@@ -229,14 +264,18 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               <span>Imprimir ({isOriginal ? 'ORIGINAL' : '2.ª VIA'})</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleShareWhatsApp}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-400 text-xs font-semibold transition-colors border border-slate-700"
+            <a
+              href={whatsappShareUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={handlePrepareWhatsAppShare}
+              aria-label="Share via WhatsApp"
+              title="Partilhar via WhatsApp com número do documento, valor total e link directo para o portal"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600 text-emerald-300 hover:text-white text-xs font-bold transition-colors border border-emerald-500/40"
             >
               <MessageCircle className="w-3.5 h-3.5" />
-              <span>WhatsApp</span>
-            </button>
+              <span>Share via WhatsApp</span>
+            </a>
 
             <button
               type="button"

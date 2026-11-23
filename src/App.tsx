@@ -102,18 +102,21 @@ import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallBanne
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
   deletePermanentCompany,
+  fetchSharedInvoiceById,
   getAdminSessionToken,
   loadLocalPermanentAuditLogs,
   loadLocalPermanentCompanies,
   loadLocalPermanentPayments,
   loadLocalPermanentTickets,
   mergeRealCompanies,
+  publishSharedInvoiceForDeepLink,
   registerCompanyPermanently,
   savePermanentAuditLogs,
   savePermanentCompanies,
   savePermanentPayments,
   savePermanentTickets,
   setAdminSessionToken,
+  SharedInvoiceBundle,
   syncWithPermanentServerVault,
 } from './lib/permanentRegistry';
 
@@ -199,6 +202,16 @@ export default function App() {
     }
   });
   const [isInspectingClientFromAdmin, setIsInspectingClientFromAdmin] = useState(false);
+
+  // Public Deep-Link Invoice Viewer (?factura=<invoiceId>)
+  const getFacturaIdFromUrl = () => {
+    if (typeof window === 'undefined') return '';
+    const params = new URLSearchParams(window.location.search);
+    return (params.get('factura') || params.get('invoice') || '').trim();
+  };
+  const [deepLinkInvoiceId, setDeepLinkInvoiceId] = useState<string>(getFacturaIdFromUrl);
+  const [deepLinkBundle, setDeepLinkBundle] = useState<SharedInvoiceBundle | null>(null);
+  const [deepLinkLoading, setDeepLinkLoading] = useState<boolean>(() => Boolean(getFacturaIdFromUrl()));
 
   const isOnline = useOnlineStatus();
   const [offlineQueueCount, setOfflineQueueCount] = useState(0);
@@ -291,7 +304,7 @@ export default function App() {
     }
   };
 
-  // Listen to popstate/hashchange for the hidden Admin URL & sync Permanent Vault on startup
+  // Listen to popstate/hashchange for the hidden Admin URL & deep-link ?factura=... & sync Permanent Vault on startup
   useEffect(() => {
     void refreshFromPermanentVault();
 
@@ -301,6 +314,7 @@ export default function App() {
       if (isAdminLoc) {
         void refreshFromPermanentVault();
       }
+      setDeepLinkInvoiceId(getFacturaIdFromUrl());
     };
     window.addEventListener('popstate', syncAdminRoute);
     window.addEventListener('hashchange', syncAdminRoute);
@@ -309,6 +323,37 @@ export default function App() {
       window.removeEventListener('hashchange', syncAdminRoute);
     };
   }, []);
+
+  // Resolve deep-linked invoice (?factura=...) for clients opening the WhatsApp portal link
+  useEffect(() => {
+    if (!deepLinkInvoiceId) {
+      setDeepLinkBundle(null);
+      setDeepLinkLoading(false);
+      return;
+    }
+    const localMatch = invoices.find((inv) => inv.id === deepLinkInvoiceId);
+    if (localMatch && companies[0]) {
+      setDeepLinkBundle({
+        invoice: localMatch,
+        company: companies[0],
+        sharedAt: new Date().toISOString(),
+      });
+      setDeepLinkLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setDeepLinkLoading(true);
+    fetchSharedInvoiceById(deepLinkInvoiceId).then((bundle) => {
+      if (!cancelled) {
+        setDeepLinkBundle(bundle);
+        setDeepLinkLoading(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [deepLinkInvoiceId, invoices, companies]);
 
   const persistCompaniesList = (list: Company[], activeComp?: Company | null) => {
     const clean = savePermanentCompanies(list, activeComp);
@@ -908,6 +953,7 @@ export default function App() {
         ]);
       }
       setPreviewInvoice(newInv);
+      void publishSharedInvoiceForDeepLink(newInv, activeCompany);
       await logAuditEvent(
         'EMITIR_DOCUMENTO',
         'Facturação',
@@ -976,6 +1022,7 @@ export default function App() {
         newInv.docNumber,
         `Emitido ${newInv.docType} ${newInv.docNumber} (${formatKz(newInv.totalAmount)}).`
       );
+      void publishSharedInvoiceForDeepLink(newInv, activeCompany);
       setPreviewInvoice(newInv);
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `invoices/${newInv.id}`);
@@ -1450,6 +1497,65 @@ export default function App() {
       `Restauradas e sincronizadas ${merged.length} empresas reais no Cofre Permanente ALHAN.`
     );
   };
+
+  // Render Public Client Portal Deep-Link View when opened via ?factura=<id>
+  if (deepLinkInvoiceId) {
+    const closeDeepLinkView = () => {
+      setDeepLinkInvoiceId('');
+      setDeepLinkBundle(null);
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('factura');
+        url.searchParams.delete('invoice');
+        url.searchParams.delete('doc');
+        window.history.pushState({}, '', url.pathname + url.search);
+      }
+    };
+
+    if (deepLinkLoading) {
+      return (
+        <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6">
+          <div className="text-center space-y-2 text-xs">
+            <p className="font-bold text-sm text-sky-400">A carregar documento fiscal...</p>
+            <p className="text-slate-400">Portal de Consulta Digital de Facturas</p>
+          </div>
+        </div>
+      );
+    }
+
+    if (deepLinkBundle) {
+      return (
+        <div className="min-h-screen bg-slate-950">
+          <InvoiceModal
+            invoice={deepLinkBundle.invoice}
+            company={deepLinkBundle.company}
+            isPublicPortalView={true}
+            onClose={closeDeepLinkView}
+            onIncrementPrintCount={async () => {}}
+          />
+        </div>
+      );
+    }
+
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-2xl bg-slate-900 border border-slate-800 p-6 text-center space-y-4">
+          <AlertTriangle className="w-8 h-8 text-amber-400 mx-auto" />
+          <h1 className="text-base font-bold">Documento Fiscal Não Encontrado</h1>
+          <p className="text-xs text-slate-400">
+            O link da factura solicitada expirou ou não está disponível neste servidor. Solicite à entidade emissora um novo envio ou entre na sua conta.
+          </p>
+          <button
+            type="button"
+            onClick={closeDeepLinkView}
+            className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold"
+          >
+            Ir para o Portal Principal
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   // Render Hidden Master Admin Portal when accessed via /painel-adm-alhan or /?adm=alhan
   if (isHiddenAdminRoute) {
@@ -3432,6 +3538,13 @@ export default function App() {
       <InvoiceModal
         invoice={previewInvoice}
         company={activeCompany}
+        clientPhone={
+          clients.find(
+            (c) =>
+              c.id === previewInvoice?.clientId ||
+              (previewInvoice?.clientNif && c.nif === previewInvoice.clientNif)
+          )?.phone
+        }
         onClose={() => setPreviewInvoice(null)}
         onIncrementPrintCount={handleIncrementPrintCount}
       />

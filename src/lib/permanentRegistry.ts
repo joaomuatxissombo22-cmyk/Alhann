@@ -1,6 +1,7 @@
 import {
   AuditLog,
   Company,
+  Invoice,
   SubscriptionPayment,
   SupportTicket,
 } from '../types/models';
@@ -500,3 +501,98 @@ export async function registerCompanyPermanently(
 
   return updatedLocal;
 }
+
+const SHARED_INVOICES_KEY = 'alhan_shared_invoices_v1';
+
+export interface SharedInvoiceBundle {
+  invoice: Invoice;
+  company: Company;
+  sharedAt: string;
+}
+
+export function buildInvoicePortalDeepLink(invoice: Invoice): string {
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://factura.alhan.pro';
+  return `${origin}/?factura=${encodeURIComponent(invoice.id)}&doc=${encodeURIComponent(
+    invoice.docNumber
+  )}`;
+}
+
+export async function publishSharedInvoiceForDeepLink(
+  invoice: Invoice,
+  company: Company
+): Promise<string> {
+  const deepLink = buildInvoicePortalDeepLink(invoice);
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(SHARED_INVOICES_KEY);
+      const map: Record<string, SharedInvoiceBundle> = raw ? JSON.parse(raw) : {};
+      map[invoice.id] = {
+        invoice,
+        company,
+        sharedAt: new Date().toISOString(),
+      };
+      localStorage.setItem(SHARED_INVOICES_KEY, JSON.stringify(map));
+    } catch {
+      // ignore quota errors
+    }
+  }
+
+  try {
+    await fetch('/api/invoices/public', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ invoice, company }),
+    });
+  } catch {
+    // localStorage copy still available
+  }
+
+  return deepLink;
+}
+
+export async function fetchSharedInvoiceById(
+  invoiceId: string
+): Promise<SharedInvoiceBundle | null> {
+  if (!invoiceId) return null;
+
+  try {
+    const res = await fetch(`/api/invoices/public/${encodeURIComponent(invoiceId)}`);
+    if (res.ok) {
+      const data = (await res.json()) as {
+        ok?: boolean;
+        invoice?: Invoice;
+        company?: Company;
+        sharedAt?: string;
+      };
+      if (data.ok && data.invoice && data.company) {
+        return {
+          invoice: data.invoice,
+          company: data.company,
+          sharedAt: data.sharedAt || new Date().toISOString(),
+        };
+      }
+    }
+  } catch {
+    // fallback to localStorage
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(SHARED_INVOICES_KEY);
+      if (raw) {
+        const map = JSON.parse(raw) as Record<string, SharedInvoiceBundle>;
+        if (map[invoiceId]) {
+          return map[invoiceId];
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return null;
+}
+

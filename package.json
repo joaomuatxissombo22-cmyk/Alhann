@@ -37,6 +37,7 @@
     "react-dom": "^19.0.1",
     "vite": "^8.3.0",
     "vite-plugin-pwa": "^2.0.0",
+    "websocket-driver": "^0.8.0",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
@@ -53,11 +54,13 @@
   "overrides": {
     "@grpc/grpc-js": "^1.13.6",
     "minimatch": "^11.0.1",
-    "glob": "^14.0.2"
+    "glob": "^14.0.2",
+    "websocket-driver": "^0.8.0"
   },
   "resolutions": {
     "@grpc/grpc-js": "^1.13.6",
     "minimatch": "^11.0.1",
-    "glob": "^14.0.2"
+    "glob": "^14.0.2",
+    "websocket-driver": "^0.8.0"
   }
 }

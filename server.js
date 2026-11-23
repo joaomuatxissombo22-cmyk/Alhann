@@ -217,6 +217,10 @@ function readPermanentVault() {
           parsed.clientPasswordHashes && typeof parsed.clientPasswordHashes === 'object'
             ? parsed.clientPasswordHashes
             : {},
+        sharedInvoices:
+          parsed.sharedInvoices && typeof parsed.sharedInvoices === 'object'
+            ? parsed.sharedInvoices
+            : {},
         updatedAt: parsed.updatedAt || new Date().toISOString(),
       };
     }
@@ -229,6 +233,7 @@ function readPermanentVault() {
     tickets: [],
     auditLogs: [],
     clientPasswordHashes: {},
+    sharedInvoices: {},
     updatedAt: new Date().toISOString(),
   };
 }
@@ -526,6 +531,55 @@ async function startServer() {
     vault.companies = vault.companies.filter((c) => String(c.id) !== companyId);
     writePermanentVault(vault);
     res.json({ ok: true, companies: vault.companies });
+  });
+
+  app.post('/api/invoices/public', (req, res) => {
+    if (hasMaliciousInjection(req.body)) {
+      res.status(400).json({ ok: false, message: 'Dados inválidos.' });
+      return;
+    }
+    const { invoice, company } = req.body || {};
+    if (!invoice || !invoice.id || !company) {
+      res.status(400).json({ ok: false, message: 'Documento inválido.' });
+      return;
+    }
+    const safeCompany = {
+      id: company.id,
+      ownerId: company.ownerId || 'public_portal',
+      name: company.name,
+      commercialName: company.commercialName,
+      nif: company.nif,
+      address: company.address,
+      province: company.province,
+      municipality: company.municipality,
+      phone: company.phone,
+      email: company.email,
+      taxRegime: company.taxRegime,
+      vatScheme: company.vatScheme,
+      bankName: company.bankName,
+      bankIban: company.bankIban,
+      logoUrl: company.logoUrl || '',
+    };
+    const vault = readPermanentVault();
+    vault.sharedInvoices = vault.sharedInvoices || {};
+    vault.sharedInvoices[String(invoice.id)] = {
+      invoice,
+      company: safeCompany,
+      sharedAt: new Date().toISOString(),
+    };
+    writePermanentVault(vault);
+    res.json({ ok: true, invoiceId: invoice.id });
+  });
+
+  app.get('/api/invoices/public/:id', (req, res) => {
+    const invoiceId = String(req.params.id || '').trim();
+    const vault = readPermanentVault();
+    const entry = vault.sharedInvoices && vault.sharedInvoices[invoiceId];
+    if (!entry) {
+      res.status(404).json({ ok: false, message: 'Documento não encontrado.' });
+      return;
+    }
+    res.json({ ok: true, invoice: entry.invoice, company: entry.company, sharedAt: entry.sharedAt });
   });
 
   app.get('/robots.txt', (_req, res) => {
