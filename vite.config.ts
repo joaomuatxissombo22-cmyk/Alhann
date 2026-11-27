@@ -95,6 +95,7 @@ export default defineConfig(() => {
       chunkSizeWarningLimit: 3000,
     },
     server: {
+      allowedHosts: true as const,
       hmr: process.env.DISABLE_HMR !== 'true',
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },

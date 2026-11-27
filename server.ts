@@ -1,4 +1,5 @@
 import express from 'express';
+import http from 'http';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -1015,13 +1016,21 @@ async function startServer() {
     next();
   });
 
+  const httpServer = http.createServer(app);
   const distPath = path.join(__dirname, 'dist');
   const distIndexHtml = path.join(distPath, 'index.html');
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+        hmr: hmrDisabled ? false : { server: httpServer },
+        watch: hmrDisabled ? null : {},
+      },
       appType: 'spa',
     });
     app.use((req, res, next) => {
@@ -1059,7 +1068,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`ALHAN FACTURA server running on http://0.0.0.0:${PORT}`);
   });
 }
